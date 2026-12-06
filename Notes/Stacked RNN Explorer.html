@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stacked RNN Explorer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Design plan: a lab-notebook look. Blue = forward, red = backward, orange/blue dots = signed values.
+   Layout: stage (animation) left, narration + controls right. */
+:root{
+  --bg:#f3f5f8; --panel:#ffffff; --ink:#18212b; --muted:#566475; --line:#cdd5df; --line2:#8d9bac;
+  --fwd:#1c6ed5; --bwd:#d13a26; --pos:#1c6ed5; --neg:#e8821a; --cell:#ffffff; --cell-empty:#eef1f5;
+  --font:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif; --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#10151b; --panel:#18202a; --ink:#e8eef4; --muted:#9aa8b8; --line:#35424f; --line2:#66768a;
+    --fwd:#5da4ff; --bwd:#ff7b64; --pos:#5da4ff; --neg:#f3a247; --cell:#1c2632; --cell-empty:#151c25; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#10151b; --panel:#18202a; --ink:#e8eef4; --muted:#9aa8b8; --line:#35424f; --line2:#66768a;
+  --fwd:#5da4ff; --bwd:#ff7b64; --pos:#5da4ff; --neg:#f3a247; --cell:#1c2632; --cell-empty:#151c25; color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--font)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.app{max-width:1380px;margin:0 auto;padding:20px 16px 40px;display:flex;flex-direction:column;gap:16px}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between}
+h1{font-size:26px;line-height:1.2;margin:0;font-weight:600;letter-spacing:-.01em}
+.sub{margin:4px 0 0;color:var(--muted);max-width:60ch}
+.tabs{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px}
+.tabs button{font:inherit;font-weight:500;border:0;background:transparent;color:var(--muted);padding:8px 16px;border-radius:9px;cursor:pointer}
+.tabs button[aria-selected="true"]{color:#fff}
+#tab-fwd[aria-selected="true"]{background:var(--fwd)}
+#tab-bwd[aria-selected="true"]{background:var(--bwd)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid color-mix(in srgb,var(--fwd) 60%,transparent);outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
+@media (max-width:960px){main{grid-template-columns:minmax(0,1fr)}}
+</style>
+
+<div class="app">
+<header>
+  <div>
+    <h1>Stacked RNN Explorer</h1>
+    <p class="sub">Watch a sentence travel through a deep RNN, one word at a time. Switch tabs to see the forward pass and the backward pass separately.</p>
+  </div>
+  <div class="tabs" role="tablist" aria-label="Pass">
+    <button role="tab" id="tab-fwd" aria-selected="true">Forward pass</button>
+    <button role="tab" id="tab-bwd" aria-selected="false">Backward pass</button>
+  </div>
+</header>
+
+<main>
+<section class="stage" aria-label="Animation">
+<style>
+.stage{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.callout{border-left:4px solid var(--fwd);background:color-mix(in srgb,var(--fwd) 8%,var(--panel));padding:10px 14px;border-radius:0 10px 10px 0;font-size:14px;max-width:90ch}
+.callout.bwd{border-color:var(--bwd);background:color-mix(in srgb,var(--bwd) 8%,var(--panel))}
+.callout b{font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:12px;height:12px;border-radius:50%;display:inline-block}
+.svgwrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+svg#svg{display:block;width:100%;height:auto}
+.transport{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}
+.transport button{font:inherit;font-weight:500;font-size:14px;padding:8px 14px;border-radius:9px;border:1px solid var(--line2);background:var(--panel);color:var(--ink);cursor:pointer;min-width:84px}
+.transport button:hover:not(:disabled):not(.primary){background:color-mix(in srgb,var(--ink) 7%,var(--panel))}
+.transport button.primary:hover:not(:disabled){filter:brightness(1.1)}
+.transport button:disabled{opacity:.4;cursor:default}
+.transport button.primary{color:#fff;border-color:transparent;background:var(--fwd)}
+.transport button.primary.bwd{background:var(--bwd)}
+.scrubwrap{flex:1 1 220px;display:flex;align-items:center;gap:10px;min-width:200px}
+.scrubwrap input{flex:1;accent-color:var(--fwd)}
+.scrubwrap input.bwd{accent-color:var(--bwd)}
+.stats{display:flex;flex-wrap:wrap;gap:6px 22px;font:13px var(--mono);color:var(--muted)}
+.stats b{color:var(--ink);font-weight:500}
+svg text{font-family:var(--font)}
+svg .mono{font-family:var(--mono)}
+.t-ink{fill:var(--ink)} .t-muted{fill:var(--muted)}
+.mk-idle{fill:var(--line2)} .mk-fwd{fill:var(--fwd)} .mk-bwd{fill:var(--bwd)}
+.cellg{cursor:pointer}
+</style>
+  <div class="callout" id="callout"></div>
+  <div class="legend" id="legend"></div>
+  <div class="svgwrap"><svg id="svg" role="img" aria-label="Grid of RNN layers by words showing hidden states being computed"></svg></div>
+  <div class="transport">
+    <button id="b-reset">Reset</button>
+    <button id="b-back">Back</button>
+    <button id="b-play" class="primary">Play</button>
+    <button id="b-next">Next step</button>
+    <div class="scrubwrap"><input type="range" id="scrub" min="0" max="1" step="1" value="0" aria-label="Step"><span id="steplab" class="stats"></span></div>
+  </div>
+  <div class="stats" id="stats"></div>
+</section>
+
+<aside style="display:flex;flex-direction:column;gap:16px;min-width:0">
+<style>
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.card h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 8px;font-weight:600}
+.card h3{font-size:17px;margin:0 0 6px;font-weight:600;line-height:1.3}
+.card p{margin:6px 0}
+.v{font-family:var(--mono);font-size:12.5px;white-space:nowrap}
+.v b{font-weight:500}.v .p{color:var(--pos)}.v .n{color:var(--neg)}
+.calc{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;margin:10px 0 0;font-size:13.5px}
+.calc dt{color:var(--muted)} .calc dd{margin:0;overflow-x:auto}
+.formula{font-family:var(--mono);font-size:12.5px;background:color-mix(in srgb,var(--ink) 6%,var(--panel));border-radius:8px;padding:6px 10px;margin:10px 0 0;overflow-x:auto;white-space:nowrap}
+.mini{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:6px}
+.mini td{padding:4px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.mini td:last-child{text-align:right;font-family:var(--mono);font-size:12.5px;white-space:nowrap;padding-left:8px}
+.mini tr.tot td{font-weight:600;border-bottom:0}
+.note{color:var(--muted);font-size:13px}
+.ctl{display:grid;gap:4px;margin-bottom:12px}
+.ctl label,.ctl .lab{font-size:13.5px;font-weight:500;display:flex;justify-content:space-between;gap:8px}
+.ctl output{font-family:var(--mono);color:var(--muted);font-weight:400}
+.ctl input[type=range]{width:100%;accent-color:var(--fwd)}
+.ctl input[type=text],.ctl select{font:inherit;font-size:14px;width:100%;padding:7px 9px;border-radius:8px;border:1px solid var(--line2);background:var(--panel);color:var(--ink)}
+.ctl .hint{font-size:12.5px;color:var(--muted);line-height:1.4}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{font:inherit;font-size:12.5px;padding:3px 9px;border-radius:999px;border:1px solid var(--line2);background:transparent;color:var(--ink);cursor:pointer}
+.chips button:hover{background:color-mix(in srgb,var(--ink) 7%,var(--panel))}
+.row{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:500}
+.row input{width:18px;height:18px;accent-color:var(--fwd)}
+.sep{border:0;border-top:1px solid var(--line);margin:4px 0 12px}
+.smallbtn{font:inherit;font-size:13.5px;padding:7px 12px;border-radius:8px;border:1px solid var(--line2);background:transparent;color:var(--ink);cursor:pointer}
+.smallbtn:hover{background:color-mix(in srgb,var(--ink) 7%,var(--panel))}
+</style>
+  <section class="card" id="now" aria-live="off"></section>
+  <section class="card" aria-label="Parameters">
+    <h2>Parameters</h2>
+    <div class="ctl"><label for="sent">Sentence</label>
+      <input type="text" id="sent" maxlength="80" value="the cat sat on the mat" autocomplete="off">
+      <div class="chips" id="chips"></div>
+      <div class="hint" id="wnote"></div></div>
+    <div class="ctl"><label for="nl">Stacked layers <output id="o-nl"></output></label><input type="range" id="nl" min="1" max="4" step="1" value="3"></div>
+    <div class="ctl"><label for="nh">Hidden units per layer <output id="o-nh"></output></label><input type="range" id="nh" min="2" max="6" step="1" value="4"></div>
+    <div class="ctl"><div class="row"><input type="checkbox" id="emb" checked><label for="emb" style="display:inline">Show embedding layer</label></div></div>
+    <div class="ctl" id="ctl-ne"><label for="ne">Embedding size <output id="o-ne"></output></label><input type="range" id="ne" min="2" max="6" step="1" value="3"></div>
+    <hr class="sep">
+    <div class="ctl"><label for="order">Order of computation</label>
+      <select id="order"><option value="time">Word by word</option><option value="layer">Layer by layer</option></select>
+      <div class="hint" id="orderhint"></div></div>
+    <div class="ctl"><label for="rs">Memory weight scale (Wh) <output id="o-rs"></output></label><input type="range" id="rs" min="0.2" max="2.5" step="0.05" value="0.9">
+      <div class="hint">Small: old words fade fast and gradients vanish. Large: states saturate and gradients can blow up.</div></div>
+    <div class="ctl"><label for="is">Input weight scale (Wx) <output id="o-is"></output></label><input type="range" id="is" min="0.3" max="2" step="0.05" value="1"></div>
+    <div class="ctl"><label for="loss">Loss is measured on</label>
+      <select id="loss"><option value="last">Last word only (classification)</option><option value="all">Every word (language model)</option></select></div>
+    <div class="ctl"><label for="spd">Animation speed <output id="o-spd"></output></label><input type="range" id="spd" min="0.25" max="3" step="0.25" value="1"></div>
+    <button class="smallbtn" id="reseed">Randomize weights</button>
+  </section>
+</aside>
+</main>
+</div>
+
+<script>
+(function(){
+'use strict';
+var $=function(s){return document.querySelector(s)};
+var NS='http://www.w3.org/2000/svg';
+function mk(name,attrs,parent){var e=document.createElementNS(NS,name);for(var k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e}
+var clamp=function(x,a,b){return Math.max(a,Math.min(b,x))};
+var ease=function(x){x=clamp(x,0,1);return x*x*(3-2*x)};
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function fmt(v){var a=Math.abs(v);return (v<0&&a>=0.005?'−':'+')+a.toFixed(2)}
+function nfmt(x){return x>=0.1?x.toFixed(2):x>=0.001?x.toFixed(3):x===0?'0':x.toExponential(1)}
+function vec(a){return '<span class="v">'+a.map(function(x){return '<b class="'+(x>=0?'p':'n')+'">'+fmt(x)+'</b>'}).join(' ')+'</span>'}
+
+/* ---------- tiny numeric helpers ---------- */
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function gauss(r){var u=0,v;while(!u)u=r();v=r();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function hashStr(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function zeros(n){return new Array(n).fill(0)}
+function mat(r,c,f){var m=[];for(var i=0;i<r;i++){var row=[];for(var j=0;j<c;j++)row.push(f(i,j));m.push(row)}return m}
+function mv(M,x){return M.map(function(row){return row.reduce(function(s,w,i){return s+w*x[i]},0)})}
+function mtv(M,y){var c=M[0].length,o=zeros(c);for(var i=0;i<M.length;i++)for(var j=0;j<c;j++)o[j]+=M[i][j]*y[i];return o}
+function addv(){var a=arguments,o=zeros(a[0].length);for(var k=0;k<a.length;k++)for(var i=0;i<o.length;i++)o[i]+=a[k][i];return o}
+function dot(a,b){return a.reduce(function(s,x,i){return s+x*b[i]},0)}
+function norm(a){return Math.sqrt(a.reduce(function(s,x){return s+x*x},0))}
+function outer(a,b){return a.map(function(x){return b.map(function(y){return x*y})})}
+function frob(m){var s=0;m.forEach(function(r){r.forEach(function(x){s+=x*x})});return Math.sqrt(s)}
+
+/* ---------- the real model: stacked tanh RNN with exact backprop through time ---------- */
+function buildModel(cfg,words,ov){
+  var T=words.length,L=cfg.L,H=cfg.H,E=cfg.E;
+  var r=mulberry32(cfg.seed*1013+7),g=function(){return gauss(r)};
+  var emb=words.map(function(w){var rr=mulberry32(hashStr(w.toLowerCase())^(cfg.seed*7919));return Array.from({length:E},function(){return clamp(gauss(rr)*0.9,-1.6,1.6)})});
+  if(ov&&ov.emb){emb[ov.emb.t][ov.emb.i]+=ov.emb.d}
+  var Wx=[],Wh=[],b=[],l,t,i;
+  for(l=0;l<L;l++){
+    (function(l){var fan=l===0?E:H;
+      Wx.push(mat(H,fan,function(){return g()*1.2*cfg.is/Math.sqrt(fan)}));
+      Wh.push(mat(H,H,function(){return g()*cfg.rs/Math.sqrt(H)}));
+      b.push(Array.from({length:H},function(){return g()*0.1}));})(l);
+  }
+  var v=Array.from({length:H},function(){return g()*1.2});
+  var tgt=words.map(function(){return (r()*2-1)*0.8});
+  var C=[];for(l=0;l<L;l++)C.push(new Array(T));
+  for(t=0;t<T;t++)for(l=0;l<L;l++){
+    var x=l===0?emb[t]:C[l-1][t].h, hp=t>0?C[l][t-1].h:zeros(H);
+    var pre=addv(mv(Wx[l],x),mv(Wh[l],hp),b[l]);
+    C[l][t]={x:x,hp:hp,h:pre.map(Math.tanh)};
+  }
+  var y=[],err=[],loss=[],lossAt=[],tot=0;
+  for(t=0;t<T;t++){y[t]=dot(v,C[L-1][t].h);err[t]=y[t]-tgt[t];loss[t]=0.5*err[t]*err[t];lossAt[t]=cfg.lossMode==='all'||t===T-1;if(lossAt[t])tot+=loss[t]}
+  for(t=T-1;t>=0;t--)for(l=L-1;l>=0;l--){
+    var c=C[l][t];
+    c.A=l<L-1?mtv(Wx[l+1],C[l+1][t].da):zeros(H);
+    c.R=t<T-1?mtv(Wh[l],C[l][t+1].da):zeros(H);
+    c.Ls=(l===L-1&&lossAt[t])?v.map(function(w){return w*err[t]}):zeros(H);
+    c.dh=addv(c.A,c.R,c.Ls);
+    c.da=c.dh.map(function(d,k){return d*(1-c.h[k]*c.h[k])});
+    c.dWh=outer(c.da,c.hp);c.dWx=outer(c.da,c.x);
+    if(l===0)c.demb=mtv(Wx[0],c.da);
+  }
+  var params=0;for(l=0;l<L;l++)params+=H*(l===0?E:H)+H*H+H;
+  return {T:T,L:L,H:H,E:E,emb:emb,Wx:Wx,Wh:Wh,C:C,v:v,tgt:tgt,y:y,err:err,loss:loss,lossAt:lossAt,total:tot,params:params};
+}
+function makeSteps(M,tab,order){
+  var T=M.T,L=M.L,steps=[],idx=[],l,t;
+  for(l=0;l<L;l++)idx.push(new Array(T).fill(-1));
+  function push(l,t){idx[l][t]=steps.length;steps.push({kind:'cell',l:l,t:t})}
+  if(tab==='fwd'){
+    if(order==='time'){for(t=0;t<T;t++)for(l=0;l<L;l++)push(l,t)}else{for(l=0;l<L;l++)for(t=0;t<T;t++)push(l,t)}
+  }else{
+    steps.push({kind:'loss'});
+    if(order==='time'){for(t=T-1;t>=0;t--)for(l=L-1;l>=0;l--)push(l,t)}else{for(l=L-1;l>=0;l--)for(t=T-1;t>=0;t--)push(l,t)}
+  }
+  return {steps:steps,idx:idx};
+}
+function makeCum(M,steps){
+  var L=M.L,H=M.H,sh=[],sx=[],l;
+  for(l=0;l<L;l++){sh.push(mat(H,H,function(){return 0}));sx.push(mat(H,l===0?M.E:H,function(){return 0}))}
+  var ch=[zeros(L)],cx=[zeros(L)];
+  steps.forEach(function(s){
+    if(s.kind==='cell'){var c=M.C[s.l][s.t];
+      c.dWh.forEach(function(row,i){row.forEach(function(x,j){sh[s.l][i][j]+=x})});
+      c.dWx.forEach(function(row,i){row.forEach(function(x,j){sx[s.l][i][j]+=x})});}
+    ch.push(sh.map(frob));cx.push(sx.map(frob));
+  });
+  var mx=0;ch[ch.length-1].concat(cx[cx.length-1]).forEach(function(x){mx=Math.max(mx,x)});
+  return {ch:ch,cx:cx,max:mx||1};
+}
+
+/* ---------- app state ---------- */
+var S={tab:'fwd',cursor:0,target:0,playing:false,sel:null,dirty:true,
+  cfg:{sentence:'the cat sat on the mat',L:3,H:4,E:3,emb:true,order:'time',rs:0.9,is:1,lossMode:'last',speed:1,seed:7}};
+var words=[],M=null,ST=null,NUM=0,CUM=null,G=null,gmax=1,gnmax=1,lastInfoKey='';
+
+/* ---------- build the SVG scene ---------- */
+var LM=150,colW=116,cellW=84,cellH=50,rowH=104,topH=70,dotStep=13;
+function buildSvg(){
+  var svg=$('#svg'),T=M.T,L=M.L,H=M.H,E=M.E,cfg=S.cfg,embOn=cfg.emb,fw=S.tab==='fwd',l,t,i;
+  svg.innerHTML='';
+  var xs=function(t){return LM+colW*t+colW/2};
+  var cy=function(l){return topH+(L-1-l)*rowH+rowH/2};
+  var yL=topH+L*rowH, cell0Bot=cy(0)+cellH/2;
+  var embTop=cell0Bot+44,embH=40,embCy=embTop+embH/2,embBot=embTop+embH;
+  var wordH=30,wordTop=embOn?embBot+40:cell0Bot+44,wordCy=wordTop+wordH/2;
+  var vw=LM+colW*T+24,vh=wordTop+wordH+22;
+  svg.setAttribute('viewBox','0 0 '+vw+' '+vh);
+  svg.style.minWidth=Math.max(560,Math.round(vw*0.72))+'px';
+  var defs=mk('defs',{},svg);
+  ['idle','fwd','bwd'].forEach(function(k){var m=mk('marker',{id:'mk-'+k,viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'8',markerHeight:'8',orient:'auto',markerUnits:'userSpaceOnUse'},defs);mk('path',{d:'M0,1 L9,5 L0,9 z','class':'mk-'+k},m)});
+  var tabVar=fw?'var(--fwd)':'var(--bwd)';
+  var gBand=mk('g',{},svg),gEdge=mk('g',{},svg),gLab=mk('g',{},svg),gCell=mk('g',{},svg),gPulse=mk('g',{},svg);
+  G={xs:xs,cy:cy,bands:{col:[],row:[]},cells:[],emb:[],words:[],pills:[],edges:[],bars:[],tabVar:tabVar,embOn:embOn};
+
+  for(t=0;t<T;t++)G.bands.col.push(mk('rect',{x:xs(t)-colW/2+3,y:topH+4,width:colW-6,height:L*rowH-8,rx:10,fill:'none'},gBand));
+  for(l=0;l<L;l++)G.bands.row.push(mk('rect',{x:LM+4,y:cy(l)-rowH/2+4,width:colW*T-8,height:rowH-8,rx:10,fill:'none'},gBand));
+
+  /* row labels */
+  for(l=0;l<L;l++){
+    var ty=cy(l);
+    mk('text',{x:12,y:ty-(fw?10:20),'class':'t-ink','font-size':14,'font-weight':600},gLab).textContent='Layer '+(l+1);
+    mk('text',{x:12,y:ty+(fw?7:-5),'class':'t-muted','font-size':11.5},gLab).textContent=l===L-1?(L===1?'only layer':'top layer'):l===0?'bottom layer':'middle layer';
+    if(fw){var tt=mk('text',{x:12,y:ty+22,'class':'t-muted','font-size':11},gLab);tt.textContent=l===0?'reads the words':'reads layer '+l}
+    else{
+      var bh=mk('g',{},gLab),bx=mk('g',{},gLab);
+      mk('text',{x:12,y:ty+7,'class':'t-muted mono','font-size':10.5},bh).textContent='ΔWh';
+      mk('text',{x:12,y:ty+23,'class':'t-muted mono','font-size':10.5},bx).textContent='ΔWx';
+      var tr1=mk('rect',{x:50,y:ty,width:90,height:8,rx:4,fill:'var(--line)',opacity:.6},gLab),tr2=mk('rect',{x:50,y:ty+16,width:90,height:8,rx:4,fill:'var(--line)',opacity:.6},gLab);
+      var b1=mk('rect',{x:50,y:ty,width:0,height:8,rx:4,fill:'var(--bwd)'},gLab),b2=mk('rect',{x:50,y:ty+16,width:0,height:8,rx:4,fill:'var(--bwd)'},gLab);
+      G.bars.push({h:b1,x:b2});
+    }
+  }
+  if(embOn)mk('text',{x:12,y:embCy+4,'class':'t-ink','font-size':14,'font-weight':600},gLab).textContent='Embedding';
+  mk('text',{x:12,y:wordCy+4,'class':'t-ink','font-size':14,'font-weight':600},gLab).textContent='Words in';
+  mk('text',{x:12,y:30,'class':'t-ink','font-size':14,'font-weight':600},gLab).textContent=fw?'Readout':'Loss';
+
+  function dotsIn(g,n,cxm,cym,kind){
+    var out={ring:[],f:[],g:[]},x0=cxm-((n-1)*dotStep)/2;
+    for(var i=0;i<n;i++){
+      out.ring.push(mk('circle',{cx:x0+i*dotStep,cy:cym,r:5,fill:'none',stroke:'var(--line2)','stroke-width':1},g));
+      out.f.push(mk('circle',{cx:x0+i*dotStep,cy:cym,r:4.6,fill:'var(--pos)',opacity:0},g));
+      out.g.push(mk('circle',{cx:x0+i*dotStep,cy:cym,r:4.6,fill:'var(--bwd)',opacity:0},g));
+    }
+    return out;
+  }
+  /* cells */
+  for(l=0;l<L;l++){G.cells.push([]);for(t=0;t<T;t++){
+    (function(l,t){
+      var g=mk('g',{'class':'cellg',tabindex:0,role:'button','aria-label':'Layer '+(l+1)+', word '+words[t]},gCell);
+      var rect=mk('rect',{x:xs(t)-cellW/2,y:cy(l)-cellH/2,width:cellW,height:cellH,rx:10},g);
+      var d=dotsIn(g,H,xs(t),cy(l)-7);
+      var tx=mk('text',{x:xs(t),y:cy(l)+16,'text-anchor':'middle','class':'t-muted mono','font-size':10.5},g);
+      G.cells[l][t]={g:g,rect:rect,d:d,txt:tx};
+      var pick=function(){onPick(l,t)};
+      g.addEventListener('click',pick);
+      g.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();pick()}});
+    })(l,t);
+  }}
+  /* embeddings and words */
+  for(t=0;t<T;t++){
+    if(embOn){var ge=mk('g',{},gCell);
+      var er=mk('rect',{x:xs(t)-cellW/2,y:embTop,width:cellW,height:embH,rx:9},ge);
+      G.emb.push({rect:er,d:dotsIn(ge,E,xs(t),embCy)});}
+    var gw=mk('g',{},gCell),wr=mk('rect',{x:xs(t)-cellW/2,y:wordTop,width:cellW,height:wordH,rx:15},gw);
+    var wt=mk('text',{x:xs(t),y:wordCy+4.5,'text-anchor':'middle','class':'t-ink','font-size':13.5,'font-weight':500},gw);
+    wt.textContent=words[t].length>10?words[t].slice(0,9)+'…':words[t];
+    G.words.push({rect:wr});
+    if(M.lossAt[t]){
+      var gp=mk('g',{},gCell),pr=mk('rect',{x:xs(t)-cellW/2,y:17,width:cellW,height:26,rx:13},gp);
+      var pt=mk('text',{x:xs(t),y:34,'text-anchor':'middle','class':'t-ink mono','font-size':11.5},gp);
+      G.pills[t]={rect:pr,txt:pt};
+    }
+  }
+  /* edges */
+  var ix=function(l,t){return ST.idx[l][t]};
+  function addEdge(p0,p1,o){
+    o.p0=p0;o.p1=p1;
+    o.path=mk('path',{fill:'none','stroke-linecap':'round'},gEdge);
+    var useBwd=fw||!o.noBwd;
+    var a=fw?p0:(o.noBwd?p0:p1), b=fw?p1:(o.noBwd?p1:p0);
+    o.path.setAttribute('d','M'+a[0]+','+a[1]+' L'+b[0]+','+b[1]);
+    o.pulse=mk('circle',{r:5.5,fill:tabVar,opacity:0},gPulse);
+    G.edges.push(o);
+  }
+  for(t=0;t<T;t++){
+    for(l=0;l<L;l++){
+      if(t>0)addEdge([xs(t-1)+cellW/2+3,cy(l)],[xs(t)-cellW/2-3,cy(l)],{fu:ix(l,t),bu:ix(l,t-1),fa:0,fb:.55,ba:0,bb:.55});
+      if(l>0)addEdge([xs(t),cy(l-1)-cellH/2-3],[xs(t),cy(l)+cellH/2+3],{fu:ix(l,t),bu:ix(l-1,t),fa:0,fb:.55,ba:0,bb:.55});
+    }
+    if(embOn){
+      addEdge([xs(t),wordTop-3],[xs(t),embBot+3],{fu:ix(0,t),bu:ix(0,t),fa:0,fb:.28,noBwd:true});
+      addEdge([xs(t),embTop-3],[xs(t),cell0Bot+3],{fu:ix(0,t),bu:ix(0,t),fa:.28,fb:.55,ba:.6,bb:1});
+    }else addEdge([xs(t),wordTop-3],[xs(t),cell0Bot+3],{fu:ix(0,t),bu:ix(0,t),fa:0,fb:.55,noBwd:true});
+    if(M.lossAt[t])addEdge([xs(t),cy(L-1)-cellH/2-3],[xs(t),43+3],{fu:ix(L-1,t),bu:ix(L-1,t),fa:.6,fb:.9,ba:0,bb:.55});
+  }
+  /* gradient scales */
+  gmax=1e-12;gnmax=1e-12;
+  for(l=0;l<L;l++)for(t=0;t<T;t++){var c=M.C[l][t];c.dh.forEach(function(x){gmax=Math.max(gmax,Math.abs(x))});gnmax=Math.max(gnmax,norm(c.dh));if(c.demb)c.demb.forEach(function(x){gmax=Math.max(gmax,Math.abs(x))})}
+  /* dot colours by sign (forward values) */
+  for(l=0;l<L;l++)for(t=0;t<T;t++)M.C[l][t].h.forEach(function(v,i){G.cells[l][t].d.f[i].setAttribute('fill',v>=0?'var(--pos)':'var(--neg)')});
+  if(embOn)for(t=0;t<T;t++)M.emb[t].forEach(function(v,i){G.emb[t].d.f[i].setAttribute('fill',v>=0?'var(--pos)':'var(--neg)')});
+}
+var mag=function(v){return 0.18+0.82*Math.min(1,Math.abs(v))};
+var gmag=function(g){return 0.15+0.85*Math.sqrt(Math.min(1,Math.abs(g)/gmax))};
+
+/* ---------- per-frame drawing ---------- */
+function setCellStyle(rect,state,gradNorm){
+  var fw=S.tab==='fwd',s=rect.style;
+  s.strokeDasharray='';s.strokeOpacity=1;
+  if(fw){
+    if(state==='done'){s.stroke='var(--fwd)';s.strokeWidth=1.6;s.fill='var(--cell)'}
+    else if(state==='active'){s.stroke='var(--fwd)';s.strokeWidth=3;s.fill='color-mix(in srgb,var(--fwd) 14%,var(--cell))'}
+    else{s.stroke='var(--line2)';s.strokeWidth=1.2;s.strokeDasharray='4 3';s.fill='var(--cell-empty)'}
+  }else{
+    if(state==='done'){s.stroke='var(--bwd)';s.strokeWidth=1.8;s.fill='var(--cell)';s.strokeOpacity=0.3+0.7*Math.sqrt(Math.min(1,gradNorm/gnmax))}
+    else if(state==='active'){s.stroke='var(--bwd)';s.strokeWidth=3;s.fill='color-mix(in srgb,var(--bwd) 14%,var(--cell))'}
+    else{s.stroke='var(--line2)';s.strokeWidth=1.2;s.fill='var(--cell)'}
+  }
+}
+function draw(){
+  if(!M)return;
+  var fw=S.tab==='fwd',c=S.cursor,act=Math.min(NUM,Math.floor(c+1e-9)),frac=act>=NUM?0:c-act,l,t,i,L=M.L,T=M.T;
+  var curStep=act<NUM?ST.steps[act]:null;
+  /* bands + word highlight */
+  var order=S.cfg.order;
+  for(t=0;t<T;t++){var onT=curStep&&curStep.kind==='cell'&&curStep.t===t;
+    var b=G.bands.col[t];b.setAttribute('fill',onT&&order==='time'?G.tabVar:'none');b.setAttribute('opacity',.09);
+    var w=G.words[t].rect.style;w.fill='var(--cell)';w.stroke=onT?G.tabVar:'var(--line2)';w.strokeWidth=onT?3:1.2}
+  for(l=0;l<L;l++){var onL=curStep&&curStep.kind==='cell'&&curStep.l===l;
+    var rb=G.bands.row[l];rb.setAttribute('fill',onL&&order==='layer'?G.tabVar:'none');rb.setAttribute('opacity',.09)}
+  /* cells */
+  for(l=0;l<L;l++)for(t=0;t<T;t++){
+    var k=G.cells[l][t],idx=ST.idx[l][t],done=idx<act,active=idx===act&&act<NUM,cc=M.C[l][t];
+    var r=done?1:(active?ease((frac-.55)/.45):0);
+    var st=done?'done':(active?'active':'todo');
+    var picked=S.sel&&S.sel.l===l&&S.sel.t===t;
+    setCellStyle(k.rect,st,norm(cc.dh));
+    if(picked){k.rect.style.strokeWidth=3.5;k.rect.style.strokeOpacity=1;k.rect.style.stroke='var(--ink)'}
+    for(i=0;i<M.H;i++){
+      var m=mag(cc.h[i]);
+      if(fw){k.d.f[i].setAttribute('opacity',r*m);k.d.g[i].setAttribute('opacity',0)}
+      else{k.d.f[i].setAttribute('opacity',(1-r)*0.32*m);k.d.g[i].setAttribute('opacity',r*gmag(cc.dh[i]))}
+    }
+    k.txt.textContent=r>.9?(fw?'‖h‖ '+nfmt(norm(cc.h)):'‖∇‖ '+nfmt(norm(cc.dh))):'';
+  }
+  /* embedding boxes */
+  if(G.embOn)for(t=0;t<T;t++){
+    var e=G.emb[t],i0=ST.idx[0][t],d0=i0<act,a0=i0===act&&act<NUM,s=e.rect.style;
+    s.strokeDasharray='';s.fill='var(--cell)';
+    if(fw){var re=d0?1:(a0?ease((frac-.2)/.2):0);
+      s.stroke=re>0?'var(--fwd)':'var(--line2)';s.strokeWidth=1.4;if(re===0){s.strokeDasharray='4 3';s.fill='var(--cell-empty)'}
+      for(i=0;i<M.E;i++){e.d.f[i].setAttribute('opacity',re*mag(M.emb[t][i]));e.d.g[i].setAttribute('opacity',0)}
+    }else{var rg=d0?1:(a0?ease((frac-.85)/.15):0);
+      s.stroke=rg>0?'var(--bwd)':'var(--line2)';s.strokeWidth=1.4;
+      for(i=0;i<M.E;i++){e.d.f[i].setAttribute('opacity',(1-rg)*0.32*mag(M.emb[t][i]));e.d.g[i].setAttribute('opacity',rg*gmag(M.C[0][t].demb[i]))}
+    }
+  }
+  /* pills */
+  for(t=0;t<T;t++){var p=G.pills[t];if(!p)continue;
+    var ps=p.rect.style,pr;
+    if(fw){var it=ST.idx[L-1][t],dn=it<act,ac=it===act&&act<NUM;pr=dn?1:(ac?ease((frac-.55)/.45):0);p.txt.textContent=pr>.5?'ŷ '+fmt(M.y[t]).replace('+',''):'';ps.stroke=pr>0?'var(--fwd)':'var(--line2)'}
+    else{pr=act>=1?1:(act===0&&NUM>0?ease(frac):0);p.txt.textContent=pr>.5?'loss '+M.loss[t].toFixed(2):'';ps.stroke=pr>0?'var(--bwd)':'var(--line2)'}
+    ps.fill=pr>0?'color-mix(in srgb,'+G.tabVar+' 10%,var(--cell))':'var(--cell-empty)';ps.strokeWidth=1.4;ps.strokeDasharray=pr>0?'':'4 3';
+  }
+  /* edges + pulses */
+  G.edges.forEach(function(e){
+    var s=e.path.style;
+    if(!fw&&e.noBwd){s.stroke='var(--line)';s.strokeWidth=1.3;s.strokeDasharray='3 4';e.path.removeAttribute('marker-end');e.pulse.setAttribute('opacity',0);return}
+    var use=fw?e.fu:e.bu,a=fw?e.fa:e.ba,b=fw?e.fb:e.bb;
+    var stt=use<act?'done':(use===act&&act<NUM?'active':'idle');
+    s.strokeDasharray='';
+    if(stt==='idle'){s.stroke='var(--line2)';s.strokeWidth=1.4;s.strokeOpacity=.55;e.path.setAttribute('marker-end','url(#mk-idle)')}
+    else{s.stroke=G.tabVar;s.strokeWidth=stt==='active'?3:1.8;s.strokeOpacity=stt==='active'?1:.55;e.path.setAttribute('marker-end','url(#mk-'+(fw?'fwd':'bwd')+')')}
+    if(stt==='active'&&frac>=a&&frac<=b&&b>a){
+      var q=(frac-a)/(b-a),from=fw?e.p0:e.p1,to=fw?e.p1:e.p0;
+      e.pulse.setAttribute('cx',from[0]+(to[0]-from[0])*q);e.pulse.setAttribute('cy',from[1]+(to[1]-from[1])*q);e.pulse.setAttribute('opacity',1);
+    }else e.pulse.setAttribute('opacity',0);
+  });
+  /* weight-gradient bars */
+  if(!fw&&CUM){
+    var rr=curStep&&curStep.kind==='cell'?ease((frac-.55)/.45):0,k0=act,k1=Math.min(NUM,act+1);
+    for(l=0;l<L;l++){
+      var vh=CUM.ch[k0][l]*(1-rr)+CUM.ch[k1][l]*rr,vx=CUM.cx[k0][l]*(1-rr)+CUM.cx[k1][l]*rr;
+      G.bars[l].h.setAttribute('width',90*vh/CUM.max);G.bars[l].x.setAttribute('width',90*vx/CUM.max);
+    }
+  }
+  /* transport state */
+  $('#scrub').value=act;
+  $('#steplab').innerHTML='step <b>'+act+'</b> / '+NUM;
+  $('#b-back').disabled=c<=0;$('#b-reset').disabled=c<=0&&!S.playing;
+  $('#b-next').disabled=c>=NUM;
+  $('#b-play').textContent=S.playing?'Pause':(c>=NUM?'Replay':'Play');
+  updateInfo(act,frac);
+}
+
+/* ---------- narration card ---------- */
+function updateInfo(act,frac){
+  var fw=S.tab==='fwd',step=null,show=true;
+  if(S.sel){step={kind:'cell',l:S.sel.l,t:S.sel.t}}
+  else if(act<NUM){step=ST.steps[act];show=frac>=.55}
+  var key=S.tab+'|'+act+'|'+(show?1:0)+'|'+(S.sel?S.sel.l+','+S.sel.t:'-')+'|'+(act>=NUM?'end':'');
+  if(key===lastInfoKey)return;lastInfoKey=key;
+  var h='';
+  if(!step){h=fw?finishFwd():finishBwd()}
+  else if(step.kind==='loss')h=lossHtml();
+  else h=fw?fwdHtml(step.l,step.t,show):bwdHtml(step.l,step.t,show);
+  $('#now').innerHTML='<h2>'+(S.sel?'Inspecting a cell':'Right now')+'</h2>'+h+(S.sel?'<p class="note">Click the cell again, or press Play, to go back to the animation.</p>':'');
+}
+function fwdHtml(l,t,show){
+  var c=M.C[l][t],w=esc(words[t]);
+  var below=l===0?(S.cfg.emb?'the embedding of “'+w+'” ('+M.E+' numbers)':'“'+w+'” turned into numbers (embedding hidden)'):'Layer '+l+'’s output for “'+w+'”';
+  var left=t===0?'nothing yet, so all zeros (“'+w+'” is the first word)':'Layer '+(l+1)+'’s own state after “'+esc(words[t-1])+'”';
+  var order=S.cfg.order==='time'?'Word by word: every layer handles “'+w+'” before the next word starts.':'Layer by layer: this layer is working through the whole sentence before the next layer begins.';
+  return '<h3>Layer '+(l+1)+' reads “'+w+'”</h3>'+
+   '<p>This cell needs exactly two things, and both already exist at this moment.</p>'+
+   '<dl class="calc"><dt>from below</dt><dd>'+below+'<br>'+vec(c.x)+'</dd>'+
+   '<dt>from the left</dt><dd>'+left+'<br>'+vec(c.hp)+'</dd>'+
+   '<dt>new state</dt><dd>'+(show?vec(c.h):'<span class="note">computing…</span>')+'</dd></dl>'+
+   '<div class="formula">h = tanh( Wx·below + Wh·left + b )</div>'+
+   '<p class="note">'+order+'</p>';
+}
+function finishFwd(){
+  return '<h3>Forward pass complete</h3><p>All '+(M.L*M.T)+' cells are filled. The last word in the top layer has seen the whole sentence through the memory arrows, so a classifier would read that cell.</p>'+
+   '<p class="note">Try the other order, or click any cell to see its inputs and result. The numbers in each cell are identical either way.</p>';
+}
+function lossHtml(){
+  var rows='';
+  for(var t=0;t<M.T;t++)if(M.lossAt[t])rows+='<tr><td>“'+esc(words[t])+'”: ŷ '+fmt(M.y[t]).replace('+','')+', target '+fmt(M.tgt[t]).replace('+','')+'</td><td>'+M.loss[t].toFixed(3)+'</td></tr>';
+  return '<h3>Start at the loss</h3><p>The backward pass begins where the error is measured: the top layer reads its state, makes a prediction ŷ, and we compare it with the target.</p>'+
+   '<table class="mini">'+rows+'</table>'+
+   '<p class="note">The error (ŷ − target) is the very first gradient. Everything after this moves it backwards through the same grid.</p>';
+}
+function bwdHtml(l,t,show){
+  var c=M.C[l][t],w=esc(words[t]),T=M.T,L=M.L;
+  var rA=l<L-1?'<tr><td>from above<br><span class="note">Layer '+(l+2)+', same word</span></td><td>'+(show?nfmt(norm(c.A)):'…')+'</td></tr>':'<tr><td>from above<br><span class="note">top layer, nothing above</span></td><td>—</td></tr>';
+  var rR=t<T-1?'<tr><td>from the right<br><span class="note">this layer, next word “'+esc(words[t+1])+'”</span></td><td>'+(show?nfmt(norm(c.R)):'…')+'</td></tr>':'<tr><td>from the right<br><span class="note">last word, nothing after it</span></td><td>—</td></tr>';
+  var rL=(l===L-1&&M.lossAt[t])?'<tr><td>from the loss</td><td>'+(show?nfmt(norm(c.Ls)):'…')+'</td></tr>':'';
+  return '<h3>Gradient reaches Layer '+(l+1)+', “'+w+'”</h3>'+
+   '<p>A cell only needs the gradients of the cells that used its output. Sizes (vector length) below.</p>'+
+   '<table class="mini">'+rA+rR+rL+'<tr class="tot"><td>total arriving</td><td>'+(show?nfmt(norm(c.dh)):'…')+'</td></tr>'+
+   '<tr><td>after tanh slope<br><span class="note">multiplies by (1−h²), at most 1</span></td><td>'+(show?nfmt(norm(c.da)):'…')+'</td></tr></table>'+
+   '<p class="note">'+(l===0?(S.cfg.emb?'Layer 1 also passes the gradient on to the embedding of “'+w+'”. The word itself is just an ID, so nothing flows further.':'')
+     :'The same gradient is then sent on to Layer '+l+' (below) and to this layer’s previous word (left).')+'</p>';
+}
+function finishBwd(){
+  var c0=M.C[0][0],cT=M.C[0][M.T-1],a=norm(c0.dh),b=norm(cT.dh),ratio=b>0?a/b:0;
+  return '<h3>Backward pass complete</h3><p>Every cell now has a gradient. Layer 1 received <b>'+nfmt(a)+'</b> at the first word and <b>'+nfmt(b)+'</b> at the last word ('+(ratio<1?'×'+ratio.toFixed(3):'×'+ratio.toFixed(2))+').</p>'+
+   '<p>The bars on the left show the weight gradients. The same Wh and Wx are used at every word, so each word adds its own contribution into one total.</p>'+
+   '<p class="note">Move the Memory weight scale slider: small values make the left cells fade, large values make them grow.</p>';
+}
+
+/* ---------- static text that depends on tab/config ---------- */
+function updateTexts(){
+  var fw=S.tab==='fwd',cfg=S.cfg;
+  var co=$('#callout');co.className='callout'+(fw?'':' bwd');
+  co.innerHTML=fw?
+   '<b>Does layer 1 finish the whole sentence before layer 2 starts?</b> It can, but it does not have to. A cell only needs the cell <b>below</b> it (same word) and the cell to its <b>left</b> (same layer). Switch <i>Order of computation</i> to see both sweeps give identical numbers.':
+   '<b>Gradients travel the opposite way.</b> A cell needs the cells <b>above</b> it and to its <b>right</b>, so the sweep starts at the last word of the top layer and moves down and left. The same weights are used at every word, so their gradients are added up.';
+  $('#legend').innerHTML=fw?
+   '<span><svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="20" y2="5" stroke="var(--fwd)" stroke-width="2"/><path d="M18,1 L25,5 L18,9z" fill="var(--fwd)"/></svg>memory: state handed to the next word in the same layer</span>'+
+   '<span><svg width="10" height="26" aria-hidden="true"><line x1="5" y1="25" x2="5" y2="6" stroke="var(--fwd)" stroke-width="2"/><path d="M1,8 L5,1 L9,8z" fill="var(--fwd)"/></svg>output becomes the input of the layer above</span>'+
+   '<span><i class="sw" style="background:var(--pos)"></i>positive<i class="sw" style="background:var(--neg);margin-left:6px"></i>negative (darker = larger)</span>':
+   '<span><svg width="26" height="10" aria-hidden="true"><line x1="25" y1="5" x2="6" y2="5" stroke="var(--bwd)" stroke-width="2"/><path d="M8,1 L1,5 L8,9z" fill="var(--bwd)"/></svg>gradient sent back to the previous word</span>'+
+   '<span><svg width="10" height="26" aria-hidden="true"><line x1="5" y1="1" x2="5" y2="20" stroke="var(--bwd)" stroke-width="2"/><path d="M1,18 L5,25 L9,18z" fill="var(--bwd)"/></svg>gradient sent down to the layer below</span>'+
+   '<span><i class="sw" style="background:var(--bwd)"></i>red dots: gradient size (faint = tiny); grey dots: forward values</span>';
+  $('#orderhint').textContent=fw?
+   (cfg.order==='time'?'All layers finish word 1, then word 2, and so on.':'Layer 1 reads the whole sentence, then layer 2, and so on.'):
+   (cfg.order==='time'?'Starts at the last word and moves left, all layers per word.':'Starts at the top layer and moves down, whole sentence per layer.');
+  $('#b-play').classList.toggle('bwd',!fw);$('#scrub').classList.toggle('bwd',!fw);
+  var st=$('#stats');
+  var c0=norm(M.C[0][0].dh),cT=norm(M.C[0][M.T-1].dh);
+  st.innerHTML=fw?
+   '<span>weights reused at every word: <b>'+M.params+'</b> numbers</span><span>one set per layer, not per word</span>':
+   '<span>layer 1 gradient, first word: <b>'+nfmt(c0)+'</b></span><span>last word: <b>'+nfmt(cT)+'</b></span><span>loss: <b>'+M.total.toFixed(3)+'</b></span>';
+  $('#tab-fwd').setAttribute('aria-selected',fw);$('#tab-bwd').setAttribute('aria-selected',!fw);
+  $('#o-nl').textContent=cfg.L;$('#o-nh').textContent=cfg.H;$('#o-ne').textContent=cfg.E;
+  $('#o-rs').textContent=cfg.rs.toFixed(2);$('#o-is').textContent=cfg.is.toFixed(2);$('#o-spd').textContent=cfg.speed+'×';
+  $('#ctl-ne').style.display=cfg.emb?'':'none';
+}
+
+/* ---------- control logic ---------- */
+function rebuild(){
+  var cfg=S.cfg;
+  words=cfg.sentence.trim().split(/\s+/).filter(Boolean);
+  var cut=words.length>8;if(cut)words=words.slice(0,8);
+  if(!words.length)words=['hello'];
+  $('#wnote').textContent=cut?'Using the first 8 words.':'';
+  M=buildModel(cfg,words);
+  ST=makeSteps(M,S.tab,cfg.order);NUM=ST.steps.length;
+  CUM=S.tab==='bwd'?makeCum(M,ST.steps):null;
+  buildSvg();
+  S.cursor=0;S.target=0;S.playing=false;S.sel=null;lastInfoKey='';
+  $('#scrub').max=NUM;
+  updateTexts();S.dirty=true;
+}
+function onPick(l,t){
+  var idx=ST.idx[l][t],act=Math.floor(S.cursor+1e-9);
+  if(idx>act||(idx===act&&S.cursor-act<.55))return;
+  S.playing=false;
+  S.sel=(S.sel&&S.sel.l===l&&S.sel.t===t)?null:{l:l,t:t};
+  S.dirty=true;
+}
+function play(){
+  S.sel=null;
+  if(S.playing){S.playing=false}
+  else{if(S.cursor>=NUM)S.cursor=0;S.target=NUM;S.playing=true}
+  S.dirty=true;
+}
+function nextStep(){S.sel=null;if(S.cursor>=NUM)return;S.target=Math.min(NUM,Math.floor(S.cursor+1e-9)+1);S.playing=true;S.dirty=true}
+function backStep(){S.sel=null;S.playing=false;S.cursor=Math.max(0,Math.ceil(S.cursor-1e-9)-1);S.dirty=true}
+function resetAll(){S.sel=null;S.playing=false;S.cursor=0;S.dirty=true}
+$('#b-play').addEventListener('click',play);
+$('#b-next').addEventListener('click',nextStep);
+$('#b-back').addEventListener('click',backStep);
+$('#b-reset').addEventListener('click',resetAll);
+$('#scrub').addEventListener('input',function(e){S.sel=null;S.playing=false;S.cursor=+e.target.value;S.dirty=true});
+function setTab(tb){if(S.tab===tb)return;S.tab=tb;rebuild()}
+$('#tab-fwd').addEventListener('click',function(){setTab('fwd')});
+$('#tab-bwd').addEventListener('click',function(){setTab('bwd')});
+var sentTimer=null;
+$('#sent').addEventListener('input',function(e){S.cfg.sentence=e.target.value;clearTimeout(sentTimer);sentTimer=setTimeout(rebuild,250)});
+[['Short','the cat sat on the mat'],['Review','i did not like this movie at all'],['Question','what is the capital of france']].forEach(function(p){
+  var b=document.createElement('button');b.type='button';b.textContent=p[0];b.addEventListener('click',function(){$('#sent').value=p[1];S.cfg.sentence=p[1];rebuild()});$('#chips').appendChild(b)});
+function bindRange(id,key,conv){$('#'+id).addEventListener('input',function(e){S.cfg[key]=conv(e.target.value);rebuild()})}
+bindRange('nl','L',Number);bindRange('nh','H',Number);bindRange('ne','E',Number);bindRange('rs','rs',parseFloat);bindRange('is','is',parseFloat);
+$('#emb').addEventListener('change',function(e){S.cfg.emb=e.target.checked;rebuild()});
+$('#order').addEventListener('change',function(e){S.cfg.order=e.target.value;rebuild()});
+$('#loss').addEventListener('change',function(e){S.cfg.lossMode=e.target.value;rebuild()});
+$('#spd').addEventListener('input',function(e){S.cfg.speed=parseFloat(e.target.value);$('#o-spd').textContent=S.cfg.speed+'×'});
+$('#reseed').addEventListener('click',function(){S.cfg.seed=(S.cfg.seed*7+3)%9973;rebuild()});
+document.addEventListener('keydown',function(e){
+  var tag=(e.target.tagName||'').toLowerCase();
+  if(tag==='input'||tag==='select'||tag==='button'||e.target.closest&&e.target.closest('.cellg'))return;
+  if(e.key===' '){e.preventDefault();play()}
+  else if(e.key==='ArrowRight'){nextStep()}
+  else if(e.key==='ArrowLeft'){backStep()}
+});
+
+var last=0;
+function tick(ts){
+  var dt=Math.min(64,ts-last);last=ts;
+  if(S.playing){
+    S.cursor=Math.min(S.target,S.cursor+dt*S.cfg.speed/1600);
+    if(S.cursor>=S.target){S.cursor=S.target;S.playing=false}
+    S.dirty=true;
+  }
+  if(S.dirty){S.dirty=false;draw()}
+  requestAnimationFrame(tick);
+}
+window.__rnnTest={buildModel:buildModel,cfg:S.cfg,state:S,rebuild:rebuild};
+rebuild();
+requestAnimationFrame(function(ts){last=ts;requestAnimationFrame(tick)});
+})();
+</script>
+</body>
+</html>
